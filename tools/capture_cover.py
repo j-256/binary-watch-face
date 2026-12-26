@@ -2,10 +2,12 @@
 """Build and capture Binary using an isolated Wear OS emulator"""
 
 import argparse
+from datetime import datetime, timezone
 import os
 from pathlib import Path
 import platform
 import re
+import shlex
 import shutil
 import socket
 import struct
@@ -20,9 +22,11 @@ ROOT = Path(__file__).resolve().parent.parent
 PACKAGE = "dev.j256.binarywatchface.screenshot"
 SCREENSHOT_XML = ROOT / "watchface/src/screenshot/res/raw/watchface.xml"
 IMAGE = "system-images;android-37.0;android-wear-signed"
+COVER_TIME = datetime(2026, 12, 21, 10, 9, 36, tzinfo=timezone.utc)
 SIZE = 454
 TIMEOUT = 180
 RENDER_SETTLE_SECONDS = 5
+NOTIFICATION_SNOOZE_MS = 60_000
 FAVORITE_REGISTRATION_ATTEMPTS = 15
 FAVORITE_REGISTRATION_RETRY_SECONDS = 1
 BOOT_POLL_SECONDS = 1
@@ -61,9 +65,39 @@ def wait_for_boot(shell, emulator):
         time.sleep(BOOT_POLL_SECONDS)
 
 
+def clear_emulator_notifications(shell):
+    # The fresh emulator can post setup alerts while the picker is open
+    for key in shell("cmd", "notification", "list").stdout.splitlines():
+        if key.strip():
+            shell("cmd", "notification", "snooze", "--for", str(NOTIFICATION_SNOOZE_MS), shlex.quote(key))
+
+
+def cover_xml():
+    # Pin the WFF inputs in the cover APK without changing the emulator clock
+    values = {
+        "YEAR": COVER_TIME.year,
+        "MONTH": COVER_TIME.month,
+        "MONTH_S": "&quot;Dec&quot;",
+        "DAY": COVER_TIME.day,
+        "DAY_OF_WEEK_S": "&quot;Mon&quot;",
+        "HOUR_0_23": COVER_TIME.hour,
+        "HOUR_1_12": COVER_TIME.hour % 12 or 12,
+        "MINUTE": COVER_TIME.minute,
+        "SECOND": COVER_TIME.second,
+        "UTC_TIMESTAMP": int(COVER_TIME.timestamp()) * 1000,
+        "BATTERY_PERCENT": 100,
+        "BATTERY_CHARGING_STATUS": "false",
+        "BATTERY_IS_LOW": "false",
+    }
+    xml = SCREENSHOT_XML.read_text(encoding="utf-8")
+    for key, value in values.items():
+        xml = xml.replace(f"[{key}]", str(value))
+    return xml.encode("utf-8")
+
+
 def capture(sdk, apk, output):
     with zipfile.ZipFile(apk) as archive:
-        if archive.read("res/raw/watchface.xml") != SCREENSHOT_XML.read_bytes():
+        if archive.read("res/raw/watchface.xml") != cover_xml():
             raise RuntimeError("APK watch-face XML differs from the generated screenshot source")
     abi = "arm64-v8a" if platform.machine() in ("arm64", "aarch64") else "x86_64"
     image = IMAGE + ";" + abi
@@ -149,6 +183,7 @@ def capture(sdk, apk, output):
                     if time.monotonic() > deadline:
                         raise RuntimeError("The active renderer is not showing Binary")
                     time.sleep(1)
+                clear_emulator_notifications(shell)
                 time.sleep(RENDER_SETTLE_SECONDS)
                 png = run(adb + ["exec-out", "screencap", "-p"], capture_output=True).stdout
                 if png[:8] != b"\x89PNG\r\n\x1a\n" or struct.unpack(">II", png[16:24]) != (SIZE, SIZE):
@@ -191,7 +226,12 @@ def main():
         return 3
     try:
         run([sys.executable, "tools/generate_watchface.py", "--check"], cwd=ROOT)
-        run([str(ROOT / "gradlew"), "--no-daemon", "check", "assembleDebug", "assembleScreenshot"], cwd=ROOT)
+        with tempfile.TemporaryDirectory(prefix="binary-cover-res-") as directory:
+            resource = Path(directory) / "raw/watchface.xml"
+            resource.parent.mkdir()
+            resource.write_bytes(cover_xml())
+            run([str(ROOT / "gradlew"), "--no-daemon", f"-PcoverResources={directory}",
+                 "check", "assembleDebug", "assembleScreenshot"], cwd=ROOT)
         capture(
             sdk,
             ROOT / "watchface/build/outputs/apk/screenshot/watchface-screenshot.apk",

@@ -18,10 +18,29 @@ jobs:
   verify:
     runs-on: ubuntu-latest
     timeout-minutes: 25
+    outputs:
+      capture: ${{ steps.cover-inputs.outputs.capture }}
     steps:
       - name: Check out source
         uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
 
+      - name: Check project cover inputs
+        id: cover-inputs
+        env:
+          COVER_BASE: ${{ github.event.before }}
+        run: |
+          capture=true
+          if [ "$GITHUB_EVENT_NAME" = schedule ]; then
+            capture=false
+          elif [ "$GITHUB_EVENT_NAME" = push ] &&
+               [ -n "$COVER_BASE" ] &&
+               git cat-file -e "$COVER_BASE^{commit}" 2>/dev/null &&
+               git diff --quiet "$COVER_BASE" HEAD -- watchface/src tools/generate_watchface.py tools/capture_cover.py; then
+            capture=false
+          fi
+          echo "capture=$capture" >> "$GITHUB_OUTPUT"
       - name: Set up JDK 17
         uses: actions/setup-java@v6
         with:
@@ -52,15 +71,19 @@ jobs:
         run: ./gradlew --no-daemon check assembleDebug bundleRelease
 
       - name: Install the isolated cover emulator
+        if: steps.cover-inputs.outputs.capture == 'true'
         run: android --no-metrics --sdk="$ANDROID_HOME" sdk install platform-tools cmdline-tools/latest emulator system-images/android-37.0/android-wear-signed/x86_64
 
       - name: Enable emulator acceleration
+        if: steps.cover-inputs.outputs.capture == 'true'
         run: sudo chmod a+rw /dev/kvm
 
       - name: Build and capture the project cover
+        if: steps.cover-inputs.outputs.capture == 'true'
         run: python3 tools/capture_cover.py
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: steps.cover-inputs.outputs.capture == 'true'
         with:
           name: project-cover
           path: docs/screenshots/cover.png
@@ -69,7 +92,7 @@ jobs:
 
   publish-cover:
     name: Publish project cover
-    if: ${{ github.ref == 'refs/heads/main' && github.event_name != 'pull_request' }}
+    if: ${{ github.ref == 'refs/heads/main' && github.event_name != 'pull_request' && needs.verify.outputs.capture == 'true' }}
     needs: [verify]
     runs-on: ubuntu-24.04
     timeout-minutes: 5

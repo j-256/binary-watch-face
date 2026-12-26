@@ -53,6 +53,10 @@ android {
         }
     }
 
+    providers.gradleProperty("coverResources").orNull?.let { directory ->
+        sourceSets.getByName("screenshot").res.setSrcDirs(listOf(directory))
+    }
+
     lint {
         abortOnError = true
         checkReleaseBuilds = true

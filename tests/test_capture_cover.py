@@ -4,9 +4,33 @@ import subprocess
 import tempfile
 import unittest
 from unittest.mock import Mock, patch
+import xml.etree.ElementTree as ET
 import zipfile
 
 from tools import capture_cover as COVER
+
+
+class CoverFixtureTest(unittest.TestCase):
+    def test_snoozes_each_setup_notification_as_one_shell_argument(self):
+        key = "0|android|42|sample tag|1000"
+        shell = Mock(return_value=SimpleNamespace(stdout=f"{key}\n\n"))
+        COVER.clear_emulator_notifications(shell)
+        self.assertEqual(shell.call_count, 2)
+        shell.assert_called_with(
+            "cmd", "notification", "snooze", "--for", str(COVER.NOTIFICATION_SNOOZE_MS), f"'{key}'"
+        )
+
+    def test_freezes_clock_and_battery_only_for_cover_builds(self):
+        source = COVER.SCREENSHOT_XML.read_bytes()
+        fixture = COVER.cover_xml()
+        ET.fromstring(fixture)
+        self.assertIn(b"[HOUR_0_23]", source)
+        self.assertNotRegex(fixture, rb"\[[A-Z0-9_]+\]")
+        self.assertIn(b'expression="10"', fixture)
+        self.assertIn(b'expression="&quot;Mon&quot;"', fixture)
+        self.assertIn(b"[CONFIGURATION.", fixture)
+        self.assertIn(b"[COMPLICATION.", fixture)
+        self.assertEqual(COVER.SCREENSHOT_XML.read_bytes(), source)
 
 
 class EmulatorStartupTest(unittest.TestCase):
